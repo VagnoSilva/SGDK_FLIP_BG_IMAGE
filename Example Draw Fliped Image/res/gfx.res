@@ -1,0 +1,1 @@
+IMAGE bga_krillin_vs_screen "gfx/krillin_vs_screen_bga.png" FAST
