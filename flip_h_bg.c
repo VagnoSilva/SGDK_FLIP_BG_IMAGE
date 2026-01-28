@@ -1,7 +1,6 @@
 #include <genesis.h>
 #include "flip_h_bg.h"
 
-
 /**
  * @brief Desenha uma imagem no plano de fundo (BG_A ou BG_B) com espelhamento horizontal (flip H).
  *
@@ -17,9 +16,9 @@
  * @param palette        Número da paleta (PAL0 a PAL3) a ser usada para os tiles.
  * @param priority       Prioridade do plano (0 = normal, 1 = acima dos sprites).
  *
- * @note Esta função funciona apenas com imagens baseadas em TileMap (como as geradas pelo rescomp).
+ * @note Suporta imagens com compressão NONE, FAST (APLIB) e BEST (LZ4W).
  * @note O flip é feito lendo os tiles da imagem da direita para a esquerda, linha por linha.
- * @note Não há suporte para rolagem de tela automática — as coordenadas (x, y) devem estar dentro dos limites do plano.
+ * @note Usa combinação de reordenação lógica + flag de flip hardware para máxima compatibilidade visual.
  */
 void drawImageFlippedH(u16 plan, const Image *img,
                        u16 baseTileIndex, u16 x, u16 y,
@@ -28,39 +27,46 @@ void drawImageFlippedH(u16 plan, const Image *img,
     // Validação de entrada: evita crash se img ou seus componentes forem NULL
     if (!img || !img->tileset || !img->tilemap) return;
 
-    // 1. Carrega os tiles da imagem na VRAM, começando no índice base fornecido
-    //    Usa DMA para transferência eficiente (recomendado durante VBlank ou em inicialização)
+    // 1. Carrega os tiles na VRAM (descompressão automática de tiles pelo SGDK)
     VDP_loadTileSet(img->tileset, baseTileIndex, DMA);
 
-    // Acessa o tilemap da imagem (matriz de índices de tiles)
-    TileMap *map    = img->tilemap;
-    u16 width       = map->w;      // Largura da imagem em tiles
-    u16 height      = map->h;      // Altura da imagem em tiles
-    const u16 *src  = map->tilemap; // Ponteiro para o array linear de índices de tiles
+    // 2. Prepara o tilemap — descomprime se necessário (crucial para FAST/BEST!)
+    TileMap *workingTileMap = (TileMap*)img->tilemap;
+    TileMap *unpackedTileMap = NULL;
 
-    // 2. Desenha a imagem linha por linha, invertendo horizontalmente
+    if (img->tilemap->compression != COMPRESSION_NONE)
+    {
+        unpackedTileMap = unpackTileMap(img->tilemap, NULL);
+        if (!unpackedTileMap) return; // Falha na alocação/descompressão
+        workingTileMap = unpackedTileMap;
+    }
+
+    // 3. Acessa o tilemap (agora garantidamente descomprimido)
+    u16 width  = workingTileMap->w;
+    u16 height = workingTileMap->h;
+    const u16 *src = workingTileMap->tilemap;
+
+    // 4. Desenha com reordenação de colunas + flip hardware
     for (u16 row = 0; row < height; row++)
     {
         for (u16 col = 0; col < width; col++)
         {
-            // Calcula a coluna de origem espelhada: última coluna - coluna atual
+            // Reordena colunas (flip lógico)
             u16 srcCol = width - 1 - col;
-
-            // Obtém o índice do tile na imagem original (não modificado)
             u16 relIndex = src[row * width + srcCol];
-
-            // Calcula o índice absoluto na VRAM (base + offset do tile)
             u16 tileIndex = baseTileIndex + relIndex;
 
-            // Monta o atributo do tile com: paleta, prioridade, sem flip vertical, COM flip horizontal
-            // TILE_ATTR(palette, priority, flipV, flipH)
+            // Aplica flip hardware também (para compatibilidade máxima com assets)
             u16 attr = TILE_ATTR(palette, priority, FALSE, TRUE) | tileIndex;
 
-            // Escreve o tile no plano de fundo, na posição (x + col, y + row)
             VDP_setTileMapXY(plan, attr, x + col, y + row);
         }
     }
+
+    // 5. Libera memória do tilemap descomprimido (se foi alocado)
+    if (unpackedTileMap) MEM_free(unpackedTileMap);
 }
+
 
 
 
